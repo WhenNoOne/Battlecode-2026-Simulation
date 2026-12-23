@@ -10,10 +10,12 @@ namespace bc {
 
 namespace {
 
+// Per the official spec: SYMMETRY x mirrors top/bottom (flips the y axis),
+// SYMMETRY y mirrors left/right (flips the x axis), SYMMETRY xy does both (180 deg).
 Pos mirror_pos(Pos p, int width, int height, char sym) {
     switch (sym) {
-        case 'x':  return Pos{width - 1 - p.x, p.y};
-        case 'y':  return Pos{p.x, height - 1 - p.y};
+        case 'x':  return Pos{p.x, height - 1 - p.y};
+        case 'y':  return Pos{width - 1 - p.x, p.y};
         case 'b':  return Pos{width - 1 - p.x, height - 1 - p.y};
         default:   throw std::runtime_error("bad symmetry");
     }
@@ -22,12 +24,12 @@ Pos mirror_pos(Pos p, int width, int height, char sym) {
 Direction mirror_edge_dir(Direction d, char sym) {
     switch (sym) {
         case 'x':
-            if (d == Direction::EAST) return Direction::WEST;
-            if (d == Direction::WEST) return Direction::EAST;
-            return d;
-        case 'y':
             if (d == Direction::NORTH) return Direction::SOUTH;
             if (d == Direction::SOUTH) return Direction::NORTH;
+            return d;
+        case 'y':
+            if (d == Direction::EAST) return Direction::WEST;
+            if (d == Direction::WEST) return Direction::EAST;
             return d;
         case 'b':
             return opposite(d);
@@ -84,7 +86,7 @@ GameState generate_symmetric_map(const MapGenOptions& opt) {
     // --- starting dragons: one per team, straight, facing outward, mirror images.
     // Computed early so kelp/portal placement can avoid their tiles. ---
     int len = opt.dragon_length;
-    int cx = gs.width / 4, cy = (sym == 'y') ? gs.height / 4 : gs.height / 2;
+    int cx = gs.width / 4, cy = (sym == 'x') ? gs.height / 4 : gs.height / 2;
     Dragon d0;
     d0.id = 0;
     d0.team = Team::A;

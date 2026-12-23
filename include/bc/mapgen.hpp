@@ -17,7 +17,7 @@ struct MapGenOptions {
     int min_gap_lo = 15, min_gap_hi = 40;
     int max_gap_lo = 40, max_gap_hi = 100;
     double gap_scale = 1.0;        // multiplies all gaps (>1 = slower pearls)
-    int dragon_length = 3;
+    int dragon_length = 4;
     unsigned seed = 0;  // 0 -> random device seed
 };
 

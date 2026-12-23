@@ -1,0 +1,8 @@
+bin/
+*.exe
+*.pt
+*.bin
+data/
+bc_checkpoint.txt
+bc_checkpoint.txt.fitness_log.csv
+bc_trained_matrix.txt

@@ -6,8 +6,12 @@
 #include <string>
 
 #include "bc/bot.hpp"
+#include "bc/flock_bot.hpp"
 #include "bc/engine.hpp"
 #include "bc/mapgen.hpp"
+#include "bc/neuralnet.hpp"
+#include "bc/policy.hpp"
+#include "bc/observation.hpp"
 #include "bc/sdl_ui.hpp"
 
 using namespace bc;
@@ -57,6 +61,11 @@ int main(int argc, char** argv) {
     bool all_auto = false;
     int stop_after_rounds = -1;
     std::string keys, shot;
+    std::string policy_path;
+    char policy_team = 'B';  // which team uses the trained network (when on auto), default opponent
+    bool policy_both = false;
+    bool use_flock = true;   // the competition bot ("flock") is the default auto-bot; --bot heuristic restores the old one
+    bool bot_memory = true;  // heuristic bot uses dragon memory (trained networks pick it up from their file)
 
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
@@ -70,16 +79,75 @@ int main(int argc, char** argv) {
         else if (a == "--gap-scale") opt.gap_scale = std::atof(next());
         else if (a == "--len") opt.dragon_length = std::atoi(next());
         else if (a == "--auto") all_auto = true;
+        else if (a == "--no-shield") g_safety_shield = false;  // must match how the policy was trained
+        else if (a == "--bot") { std::string b = next(); use_flock = (b != "heuristic"); }
+        else if (a == "--no-memory") bot_memory = false;  // memoryless heuristic bot (old behaviour)
         else if (a == "--rounds") stop_after_rounds = std::atoi(next());
         else if (a == "--keys") keys = next();
         else if (a == "--shot") shot = next();
+        else if (a == "--policy-file") policy_path = next();
+        else if (a == "--policy-team") {
+            std::string s = next();
+            if (s == "both") policy_both = true;
+            else policy_team = s.empty() ? 'B' : s[0];
+        }
         else if (a == "--help" || a == "-h") {
             std::printf("usage: battlecode [--width W] [--height H] [--seed N] [--symmetry x|y|xy] [--len START_LEN] [--auto]\n"
                         "              [--pearl-density 0..1] [--pearl-mode c|s|m] [--gap-scale F]\n"
-                        "  test aids: [--keys STR] [--rounds N] [--shot FILE.bmp]\n");
+                        "  test aids: [--keys STR] [--rounds N] [--shot FILE.bmp]\n"
+                        "  watch/play a trained network:\n"
+                        "    --policy-file matrix.txt       load a network trained by bin/train\n"
+                        "    --no-shield                    disable the rule-based safety filter on trained policies (use if trained with --no-shield)\n"
+                        "    --bot flock|heuristic          which programmed bot drives auto dragons without a trained network (default flock = the competition bot)\n"
+                        "    --no-memory                    heuristic bot ignores its memory (a trained network uses memory iff it was trained with it)\n"
+                        "    --policy-team A|B|both         which team uses it when on auto (default B)\n");
             return 0;
         }
     }
+
+    LoadedGenome policy;
+    bool have_policy = false;
+    if (!policy_path.empty()) {
+        try {
+            policy = load_genome_text(policy_path);
+            int in = policy.arch.sizes.front();
+            if (in != Observation::BASE_SIZE && in != Observation::BASE_SIZE + Observation::MEM_FEATS) {
+                std::fprintf(stderr,
+                             "error: '%s' has input size %d but the current observation encodings are %d (no memory) "
+                             "or %d (with memory) -- it was trained under a different (older) observation layout and "
+                             "its weights would be misinterpreted. Retrain with the current bin/train.\n",
+                             policy_path.c_str(), in, Observation::BASE_SIZE,
+                             Observation::BASE_SIZE + Observation::MEM_FEATS);
+                return 1;
+            }
+            g_use_memory = (in != Observation::BASE_SIZE);  // follow how this network was trained
+            std::printf("Network %s dragon memory.\n", g_use_memory ? "uses" : "does not use");
+            have_policy = true;
+            std::printf("Loaded trained network '%s' (generation %d, fitness %.2f).\n", policy_path.c_str(),
+                        policy.generation, policy.fitness);
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "Could not load --policy-file '%s': %s\n", policy_path.c_str(), e.what());
+            return 1;
+        }
+    }
+    // One memory bank per game (reset below). Memory is dead-reckoned from each dragon's own
+    // moves, so manual turns are also fed to it -- otherwise handing a dragon to a bot mid-game
+    // would leave its remembered position stale.
+    MemoryBank bank;
+    FlockBot flock;  // competition bot; keeps its own per-dragon state, reset at every new game
+    auto auto_action = [&](const GameState& state, int id) -> Action {
+        const Dragon& d = state.dragons.at(id);
+        bool use_policy = have_policy && (policy_both || ((d.team == Team::A) == (policy_team == 'A')));
+        if (use_policy) return policy_action(policy.arch, policy.weights.data(), state, id, &bank);
+        if (use_flock) return flock.act(state, id);
+        return heuristic_bot_action(state, id, bot_memory ? &bank : nullptr);
+    };
+    auto note_manual = [&](const GameState& state, int id, const Action& act) {
+        if (!bot_memory && !(have_policy && g_use_memory)) return;
+        Observation obs = build_observation(state, id);
+        bank.observe(id, obs);
+        bank.commit(id, obs, act);
+    };
 
     SdlUI ui(1240, 820);
     ui.shot_path = shot;
@@ -90,13 +158,17 @@ int main(int argc, char** argv) {
         if (!first_game && opt.seed) opt.seed += 1;
         first_game = false;
         GameState gs = generate_symmetric_map(opt);
+        bank.clear();
+        flock.reset();
 
         ui.control_mode.clear();
         ui.control_mode[0] = all_auto ? ControlMode::AUTO : ControlMode::MANUAL;
         ui.control_mode[1] = ControlMode::AUTO;
         ui.default_new_mode = ControlMode::AUTO;
         ui.focus_id = 0;
-        ui.push_log("New game. You control dragon #0 (Team A).");
+        ui.push_log(have_policy ? ("New game. You control dragon #0 (Team A). Trained network active for Team " +
+                                    std::string(policy_both ? "both" : std::string(1, policy_team)) + ".")
+                                : "New game. You control dragon #0 (Team A).");
 
         ControllerFn ctrl = [&](const GameState& state, int id) -> Action {
             Action suicide;
@@ -108,10 +180,11 @@ int main(int argc, char** argv) {
                 auto pit = parent >= 0 ? ui.control_mode.find(parent) : ui.control_mode.end();
                 ui.control_mode[id] = pit != ui.control_mode.end() ? pit->second : ui.default_new_mode;
             }
-            if (ui.control_mode[id] == ControlMode::AUTO) return heuristic_bot_action(state, id);
+            if (ui.control_mode[id] == ControlMode::AUTO) return auto_action(state, id);
             auto r = ui.manual_turn(state, id);
             if (ui.quit) return suicide;
-            if (!r) return heuristic_bot_action(state, id);  // handed to the bot this turn
+            if (!r) return auto_action(state, id);  // handed to the bot this turn
+            note_manual(state, id, *r);
             return *r;
         };
 

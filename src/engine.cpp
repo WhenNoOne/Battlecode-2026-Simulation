@@ -78,12 +78,16 @@ namespace {
 // `side_log` for any OTHER dragon killed in a head-to-head collision.
 void apply_move(GameState& gs, int id, const std::vector<Direction>& steps, TurnLog& tlog,
                  std::vector<TurnLog>& side_log) {
+    // Free moves are based on the length at the start of the turn.
+    const int free_steps = free_moves(gs.dragons.at(id).length());
+    if (static_cast<int>(steps.size()) > free_steps) tlog.pentalty = -20.0;
     for (size_t i = 0; i < steps.size(); ++i) {
         Dragon& dr = gs.dragons.at(id);  // re-fetch: deque may have reallocated
-        if (i > 0 && dr.length() <= 2) {
+        if (static_cast<int>(i) >= free_steps && dr.length() <= 2) {  // can't afford to sprint
             kill_dragon(gs, id, DeathReason::NO_VALID_ACTION, &tlog.pearls_dropped);
             tlog.died = true;
             tlog.reason = DeathReason::NO_VALID_ACTION;
+            tlog.pentalty = -50.0;
             return;
         }
         Direction d = steps[i];
@@ -92,6 +96,7 @@ void apply_move(GameState& gs, int id, const std::vector<Direction>& steps, Turn
             kill_dragon(gs, id, DeathReason::HIT_WALL, &tlog.pearls_dropped);
             tlog.died = true;
             tlog.reason = DeathReason::HIT_WALL;
+            tlog.pentalty = -100.0;
             return;
         }
         Pos dest = (e.type == EdgeType::PORTAL) ? portal_destination(gs, dr.head(), d)
@@ -135,10 +140,10 @@ void apply_move(GameState& gs, int id, const std::vector<Direction>& steps, Turn
 
         // Safe: perform the step.
         bool ate = gs.pearls.count(dest) != 0;
-        if (ate) gs.pearls.erase(dest);
+        if (ate) { gs.pearls.erase(dest); ++tlog.pearls_eaten; }
         dr.segments.push_front(dest);
         if (!ate) dr.segments.pop_back();
-        if (i > 0 && !dr.segments.empty()) dr.segments.pop_back();
+        if (static_cast<int>(i) >= free_steps && !dr.segments.empty()) dr.segments.pop_back();  // sprint cost
     }
 }
 
@@ -240,6 +245,28 @@ void pearl_tick(GameState& gs, std::vector<Pos>& spawned) {
 
 }  // namespace
 
+void resolve_by_tiebreak(GameState& gs) {
+    gs.over = true;
+    int maxA = 0, maxB = 0, totA = 0, totB = 0;
+    for (auto& [id, d] : gs.dragons) {
+        if (!d.alive) continue;
+        int L = d.length();
+        if (d.team == Team::A) { maxA = std::max(maxA, L); totA += L; }
+        else { maxB = std::max(maxB, L); totB += L; }
+    }
+    // Official order: longer queen (a dead queen has length 0, so it loses to a living one),
+    // then the longest living dragon, then the greatest total length, then a draw.
+    auto queen_len = [&](int qid) {
+        auto it = gs.dragons.find(qid);
+        return (it != gs.dragons.end() && it->second.alive) ? it->second.length() : 0;
+    };
+    int qA = queen_len(QUEEN_ID_A), qB = queen_len(QUEEN_ID_B);
+    gs.winner.reset();
+    if (qA != qB) gs.winner = (qA > qB) ? Team::A : Team::B;
+    else if (maxA != maxB) gs.winner = (maxA > maxB) ? Team::A : Team::B;
+    else if (totA != totB) gs.winner = (totA > totB) ? Team::A : Team::B;
+}
+
 void check_game_over(GameState& gs) {
     bool a_alive = false, b_alive = false;
     int maxA = 0, maxB = 0, totA = 0, totB = 0;
@@ -271,12 +298,7 @@ void check_game_over(GameState& gs) {
         gs.winner = Team::A;
         return;
     }
-    if (gs.round_num >= 500) {
-        gs.over = true;
-        if (maxA != maxB) gs.winner = (maxA > maxB) ? Team::A : Team::B;
-        else if (totA != totB) gs.winner = (totA > totB) ? Team::A : Team::B;
-        else gs.winner.reset();
-    }
+    if (gs.round_num >= 500) resolve_by_tiebreak(gs);
 }
 
 RoundLog step_round(GameState& gs, const ControllerFn& get_action) {
@@ -309,6 +331,7 @@ RoundLog step_round(GameState& gs, const ControllerFn& get_action) {
         if (action.type == ActionType::MOVE && !action.steps.empty()) {
             apply_move(gs, id, action.steps, tlog, side_log);
         } else if (action.type == ActionType::SPLIT) {
+            tlog.pentalty = -10.0;
             int new_id = apply_split(gs, id, action.split_amount, tlog);
             if (new_id >= 0) {
                 order.push_back(new_id);
@@ -318,6 +341,7 @@ RoundLog step_round(GameState& gs, const ControllerFn& get_action) {
             kill_dragon(gs, id, DeathReason::NO_VALID_ACTION, &tlog.pearls_dropped);
             tlog.died = true;
             tlog.reason = DeathReason::NO_VALID_ACTION;
+            tlog.pentalty = -50.0;
         }
 
         auto it2 = gs.dragons.find(id);

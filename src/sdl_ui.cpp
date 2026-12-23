@@ -285,7 +285,7 @@ void SdlUI::draw(const GameState& gs, const TurnCtx* ctx) {
             }
             cur = dest;
         }
-        preview_cost = ctx->steps.empty() ? 0 : static_cast<int>(ctx->steps.size()) - 1;
+        preview_cost = std::max(0, static_cast<int>(ctx->steps.size()) - free_moves(focus->length()));
     }
 
     // map border
@@ -391,7 +391,7 @@ void SdlUI::draw(const GameState& gs, const TurnCtx* ctx) {
             for (auto d : ctx->steps) ss << dir_char(d);
             line(ss.str(), C_GOOD);
             ss.str("");
-            ss << "Sprint cost: " << preview_cost << " segment" << (preview_cost == 1 ? "" : "s");
+            ss << "Free moves: " << free_moves(ctx->length) << "  Sprint cost: " << preview_cost << " segment" << (preview_cost == 1 ? "" : "s");
             line(ss.str(), preview_cost >= ctx->length - 1 && preview_cost > 0 ? C_WARN : C_DIM);
             py += 4;
             int bx = px, by = py, bs = 46;
